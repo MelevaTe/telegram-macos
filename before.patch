@@ -1,0 +1,69 @@
+--- a/packages/ChatListUI/Sources/ChatListUI/ChatListLoomBody.swift
++++ b/packages/ChatListUI/Sources/ChatListUI/ChatListLoomBody.swift
+@@ -439,6 +439,46 @@
+     }
+     #endif
+ 
++    private struct ListProbe {
++        let start = PlatformClock.now
++        var last: Double = -1
++        var full = 0, deltas = 0, ops = 0, empty = 0, settled = 0, candidates = 0
++        var finish = 0, passes = 0, eligiblePasses = 0, visible = 0
++        var finishTime: Double = 0
++        var eligibleTime: Double = 0
++
++        mutating func record(_ view: LoomView, count: Int, pending: Bool, candidate: Bool, oldPasses: Int, from: Double) {
++            let end = PlatformClock.now
++            let rendered = view.renderPasses - oldPasses
++            deltas += 1
++            ops += count
++            if count == 0 {
++                empty += 1
++                if !pending { settled += 1 }
++            }
++            finish += 1
++            passes += rendered
++            finishTime += end - from
++            if candidate {
++                candidates += 1
++                eligiblePasses += rendered
++                eligibleTime += end - from
++                if view.window != nil && !view.isHiddenOrHasHiddenAncestor && !view.visibleRect.isEmpty { visible += 1 }
++            }
++            publish(end)
++        }
++
++        mutating func publish(_ end: Double = PlatformClock.now) {
++            let elapsed = end - start
++            guard elapsed - last >= 1 || deltas == 1 && full < 2 else { return }
++            last = elapsed
++            let line = "LISTPROBE ms=\(Int(elapsed * 1000)) full=\(full) deltas=\(deltas) ops=\(ops) empty=\(empty) settled=\(settled) candidate=\(candidates) visible=\(visible) finish=\(finish) passes=\(passes) candidatePasses=\(eligiblePasses) finishUs=\(Int(finishTime * 1000000)) candidateUs=\(Int(eligibleTime * 1000000))\n"
++            FileHandle.standardError.write(Data(line.utf8))
++        }
++    }
++
++    private var listProbe = ListProbe()
++
+     func flush() {
+         guard let prepared = preparation.prepared.swap(nil) else { return }
+         defer { if fillPending { scheduleFillReveal() } }
+@@ -475,11 +515,19 @@
+             let structural = prepared.animated && !fillActive && !fillPending &&
+                 (delta.headOps.contains(where: \.changesStructure) || delta.pinnedOps.contains(where: \.changesStructure) || delta.restOps.contains(where: \.changesStructure))
+             let bannerInserted = delta.headOps.contains(where: ChatListLoomBody.insertsBanner)
++            let opCount = delta.headOps.count + delta.pinnedOps.count + delta.restOps.count
++            let pending = loomView.hasPendingUpdate
++            let candidate = opCount == 0 && !pending && scrollToTop == nil && hold == nil && collapse == nil
++            let beforePasses = loomView.renderPasses
++            let started = PlatformClock.now
+             finishRowUpdate(in: loomView, animated: bannerInserted || structural, scrollToTop: scrollToTop, hold: hold, collapse: collapse, keepsTop: atTop)
++            listProbe.record(loomView, count: opCount, pending: pending, candidate: candidate, oldPasses: beforePasses, from: started)
+             scheduleRefresh(at: result.refreshAt)
+             updateWindow()
+             return
+         }
++        listProbe.full += 1
++        listProbe.publish()
+         shownPagingSnapshot = prepared.pagingSnapshot
+         entries = result.entries
+         updateSelection(folderId: prepared.folderId)
